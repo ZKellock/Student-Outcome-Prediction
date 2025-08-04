@@ -1,0 +1,194 @@
+---
+title: "DAT402Project2"
+author: "Zak Kellock"
+date: "2025-06-27"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+```
+
+# Introduction
+  This project compares two prediction methods when determining whether a student will pass or fail an academic class based on a variety of factors. The dataset used was the Student Performance Dataset (Portuguese class) from the UCI Machine Learning Repository. This dataset includes detailed information on over 600 students from a two secondary education schools.
+  The target variable for this project was the student's final grade (G3), specifically whether it was 10 or greater (pass), or less than 10 (fail). The two prediction methods to be compared are k-Nearest Neighbors, implemented using the kknn package, and Logistic Regression using glm from base R. The goal is to evaluate the performance of each model to determine which is more accurate for this specific problem.
+
+```{r}
+# Load libraries
+library(readr)
+library(dplyr)
+library(kknn)
+library(ggplot2)
+library(caret)
+library(pROC)
+```
+
+# Data Wrangling, Munging, and Cleaning
+  The dataset contains 649 observations, each representing a student. Each row includes demographic, social, and school-related attributes, including first and second period grades (G1, G2), final grade (G3), study time, family background, and more. To force the learning algorithms to depend more on other features, the grades variables were removed, and a new target variable "pass" was created, which was 1 if the final grade was 10 or greater, and 0 for grades less than 10. 
+
+```{r}
+# Load dataset
+df <- read_delim("student-por.csv", delim = ";")
+```
+
+```{r}
+# Create a pass/fail column from final grade
+df_new <- df %>% mutate(pass = ifelse(G3 >= 10, 1, 0)) %>% select(-G1, -G2, -G3)
+head(df_new)
+```
+
+  The dataset was randomly split into training and testing sets, with 80% of the data being used to train the models, and the remaining 20% being used for testing.
+```{r}
+# Create the train/test split
+set.seed(123)
+train_index <- sample(1:nrow(df_new), 0.8 * nrow(df_new))
+train_df <- df_new[train_index, ]
+test_df <- df_new[-train_index, ]
+```
+
+# Exploratory Data Analysis
+  Before fitting the model, exploratory data analysis was performed to understand some relationships between variables in the data. 
+  
+  Beginning with a visualization of the distribution of the pass variable, the dataset contains many more students who passed than failed, which may cause the algorithms to make passing predictions more frequently than they should.  
+  
+```{r}
+ggplot(df_new, aes(factor(pass))) +
+  geom_bar(fill = c("red", "blue")) +
+  labs(title = "Distribution of Pass/Fail Outcomes", x = "Pass (1) / Fail (0)", y = "Count") +
+  theme_minimal()
+```
+  
+  Next, some variables were compared with the pass variable to get an idea of how they related to student success
+```{r}
+ggplot(df_new, aes(x = factor(pass), y = absences)) +
+  geom_boxplot(fill = "lightblue") +
+  labs(title = "Absences by Pass/Fail", x = "Pass", y = "Absences") +
+  theme_minimal()
+
+ggplot(df_new, aes(x = factor(pass), y = studytime)) +
+  geom_boxplot(fill = "orange") +
+  labs(title = "Study Time by Pass/Fail", x = "Pass", y = "Study Time") +
+  theme_minimal()
+```
+
+  As expected, students with less absences and more study time have higher chances of passing this class.
+
+# Data Analysis
+## k-Nearest Neighbors
+
+   The kknn package was applied to train a kNN classifier using various values of k. Predictions were based on majority voting among the k nearest neighbors in the training set. k=5 was selected for the final model, but also analyzed accuracy across values of k from 1 to 10. Performance was measured using accuracy and confusion matrices. Predictions were thresholded at 0.5 to convert probabilities into binary outcomes. Since the dataset contained mostly passing students (around 80%), applying a threshold of 0.8 was also tested for improved performance.
+```{r}
+# Train model
+model_kknn <- kknn(pass ~ ., train = train_df, test = test_df, k = 5, kernel = "rectangular")
+
+# Get predicted probabilities
+pred_prob <- fitted(model_kknn)
+
+# Convert to pass/fail labels
+pred_class <- ifelse(pred_prob >= 0.5, 1, 0)
+
+# Confusion matrix
+table(Predicted = pred_class, Actual = test_df$pass)
+
+# Accuracy
+mean(pred_class == test_df$pass)
+```
+
+```{r}
+# Convert to stricter pass/fail labels
+pred_class2 <- ifelse(pred_prob >= 0.8, 1, 0)
+
+# Confusion matrix
+table(Predicted = pred_class2, Actual = test_df$pass)
+
+# Accuracy
+mean(pred_class2 == test_df$pass)
+```
+
+```{r}
+k_vals <- 1:10
+acc_vals <- numeric(length(k_vals))
+
+for (i in seq_along(k_vals)) {
+  model <- kknn(pass ~ ., train = train_df, test = test_df, k = k_vals[i])
+  pred_prob <- fitted(model)
+  pred_class <- ifelse(pred_prob >= 0.5, 1, 0)
+  acc_vals[i] <- mean(pred_class == test_df$pass)
+}
+
+# Create dataframe for plotting
+acc_df <- data.frame(k = k_vals, Accuracy = acc_vals)
+
+# Plot accuracy vs. k
+ggplot(acc_df, aes(x = k, y = Accuracy)) +
+  geom_line(color = "blue", size = 1.2) +
+  geom_point(size = 2) +
+  scale_x_continuous(breaks = k_vals) +
+  ylim(0, 1) +
+  labs(title = "kNN Accuracy for k = 1 to 10", x = "k", y = "Accuracy") +
+  theme_minimal()
+```
+
+
+## Logistic Regression
+
+  A logistic regression model using the glm() function was also trained and tested on the same data sets. Logistic regression provides interpretable coefficients, which indicate the effect size and direction of each variable on the probability of passing. The coefficients were visualized to interpret variable importance, and assessed performance on the test set using confusion matrices, accuracy, and ROC scores.
+```{r}
+model_logit <- glm(pass ~ ., data = train_df, family = "binomial")
+pred_prob_log <- predict(model_logit, newdata = test_df, type = "response")
+pred_class_log <- ifelse(pred_prob_log >= 0.5, 1, 0)
+
+# Evaluation
+table(Predicted = pred_class_log, Actual = test_df$pass)
+mean(pred_class_log == test_df$pass)
+```
+
+```{r}
+coefs <- summary(model_logit)$coefficients
+coefs_df <- data.frame(Variable = rownames(coefs), Coefficient = coefs[, "Estimate"]) %>%
+  filter(Variable != "(Intercept)") %>%
+  mutate(Importance = abs(Coefficient)) %>%
+  arrange(desc(Importance))
+
+# Plot top 10 most important variables
+ggplot(head(coefs_df, 10), aes(x = reorder(Variable, Importance), y = Importance)) +
+  geom_col(fill = "tomato") +
+  coord_flip() +
+  labs(title = "Top 10 Variable Importances (Logistic Regression)",
+       x = "Variable", y = "|Coefficient| (Importance)") +
+  theme_minimal()
+```
+
+
+```{r}
+# kNN
+roc_knn <- roc(test_df$pass, pred_prob)
+plot(roc_knn, col = "blue", main = "ROC Curve")
+
+# Logistic
+roc_log <- roc(test_df$pass, pred_prob_log)
+lines(roc_log, col = "red")
+legend("bottomright", legend = c("kNN", "Logistic"),
+       col = c("blue", "red"), lwd = 2)
+```
+
+# Model Evaluation
+Both models were evaluated using the following:
+- Confusion Matrix: Counts of true positives, false positives, true negatives, and false negatives.
+- Accuracy: Overall proportion of correctly classified instances.
+- ROC Curve & AUC: Evaluates classification performance across all probability thresholds.
+- Visualizations: Accuracy vs. k for kNN, and coefficient plots for logistic regression.
+
+Findings include:
+- Logistic regression shows feature coefficients, making it suitable for understanding which factors influence student outcomes.
+- kNN performance does not vary much with different k values, and if k was too high, the algorithm would always predict a pass.
+- Logistic regression performed slightly better in terms of interpretability, while kNN was competitive in accuracy.
+
+# Conclusion
+  This project demonstrated two machine learning algorithms and compared how accurate they were at binary classification. The k-Nearest Neighbors method works well with fine tuning, but struggles do the the natural bias in the data having a majority of passing outcomes. Logistic regression is slightly less accurate, but allows a breakdown of which variables affect the student's success the most. 
+  Both methods performed reasonably and could be improved further through feature engineering, variable selection, or combining it with other methods. These methods provide a useful framework for future analysis of student class success data.
+
+# Dataset
+UCI Machine Learning Repository: Student Performance Dataset (https://archive.ics.uci.edu/dataset/320/student+performance)
+
+
